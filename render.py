@@ -3,6 +3,7 @@ import html
 import re
 
 DEFAULT_HEADLINE = "{channel} начал стрим"
+EXAMPLE_LOGIN = "nuslyaa"  # канал, на котором показываем примеры
 
 # id, название, шаблон (HTML Telegram). Подстановки: см. PLACEHOLDERS.
 PRESETS = [
@@ -11,6 +12,8 @@ PRESETS = [
     ("short", "Коротко", "{headline}\n{url}\n\n{footer}"),
     ("title_only", "Только название", "{title}\n{url}"),
     ("bold", "Выделенный", "🔴 <b>{headline}</b>\n\n<b>{title}</b>\n🎮 {game}\n\n{url}\n\n{footer}"),
+    ("card", "Карточка", "🔴 <b>{headline}</b>\n\n<blockquote>{title}</blockquote>\n🎮 {game}\n\n{url}\n\n{footer}"),
+    ("live", "LIVE", "🔴 <b>LIVE</b> · {channel}\n{title}\n🎮 {game}\n\n▶️ {url}\n\n{footer}"),
 ]
 PRESET_TEMPLATES = {pid: tpl for pid, _name, tpl in PRESETS}
 PRESET_NAMES = {pid: name for pid, name, _tpl in PRESETS}
@@ -101,3 +104,14 @@ def style_name(chat: dict) -> str:
     if tid == "custom" and (chat.get("custom_template") or "").strip():
         return "Свой шаблон"
     return PRESET_NAMES.get(tid, PRESET_NAMES["classic"])
+
+
+def format_duration(seconds: int) -> str:
+    """«2 ч 15 мин», «45 мин», «меньше минуты»."""
+    minutes = max(0, int(seconds)) // 60
+    h, m = divmod(minutes, 60)
+    if h and m:
+        return f"{h} ч {m} мин"
+    if h:
+        return f"{h} ч"
+    return f"{m} мин" if m else "меньше минуты"

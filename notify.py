@@ -1,11 +1,19 @@
-"""Отправка, закрепление и завершение постов о стримах."""
+"""Отправка, обновление, закрепление и завершение постов о стримах."""
 import logging
+import re
+import time
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    ReplyParameters,
+)
 
-from render import build_post, visible_len
+from render import build_post, esc, format_duration, visible_len
 from texts import tr, trp
 
 log = logging.getLogger("notify")
@@ -71,21 +79,86 @@ async def pin(bot: Bot, chat_id: int, message_id: int) -> None:
         log.info("не удалось закрепить пост в %s: %s", chat_id, e)
 
 
+async def edit_post(bot: Bot, chat: dict, row: dict, s: dict, body: str) -> bool:
+    """Обновляет уже отправленный пост (смена названия или игры). True, если получилось."""
+    markup = _markup(chat, s)
+    try:
+        if row["is_photo"]:
+            if visible_len(body) > 1024:
+                return False
+            await bot.edit_message_caption(
+                chat_id=row["chat_id"], message_id=row["message_id"], caption=body, reply_markup=markup
+            )
+        else:
+            await bot.edit_message_text(
+                chat_id=row["chat_id"],
+                message_id=row["message_id"],
+                text=body,
+                reply_markup=markup,
+                link_preview_options=LinkPreviewOptions(is_disabled=not chat["link_preview"]),
+            )
+        return True
+    except TelegramBadRequest as e:
+        if "not modified" in str(e).lower():
+            return True
+        log.info("не удалось обновить пост %s в %s: %s", row["message_id"], row["chat_id"], e)
+        return False
+    except TelegramAPIError as e:
+        log.info("не удалось обновить пост %s в %s: %s", row["message_id"], row["chat_id"], e)
+        return False
+
+
+async def send_change(bot: Bot, chat: dict, row: dict, s: dict, title_changed: bool, game_changed: bool) -> None:
+    """Отдельное сообщение о том, что стример сменил название и/или игру (ответом на пост)."""
+    key = "change_both" if (title_changed and game_changed) else ("change_game" if game_changed else "change_title")
+    text = tr(
+        key,
+        channel=esc(s.get("user_name") or s["user_login"]),
+        title=esc(s.get("title") or ""),
+        game=esc(s.get("game_name") or ""),
+        old_title=esc(row.get("title") or ""),
+        old_game=esc(row.get("game") or ""),
+    )
+    kw: dict = {
+        "chat_id": chat["chat_id"],
+        "text": text,
+        "disable_notification": bool(chat["silent"]),
+        "link_preview_options": LinkPreviewOptions(is_disabled=True),
+    }
+    if row.get("message_id"):
+        kw["reply_parameters"] = ReplyParameters(message_id=row["message_id"], allow_sending_without_reply=True)
+    await bot.send_message(**kw)
+
+
+def _end_text(r: dict) -> str:
+    mark = (r["end_text"] or "").strip() or tr("end_default")
+    started = r.get("started") or 0
+    if started:
+        mark = mark.replace("{duration}", format_duration(int(time.time()) - started))
+    else:
+        mark = re.sub(r"\s*[·•|,\-]\s*\{duration\}", "", mark).replace("{duration}", "")
+    return mark.replace("{channel}", esc(r.get("name") or r.get("login") or ""))
+
+
 async def finish_post(bot: Bot, r: dict) -> None:
-    """Действие, когда стрим закончился: удалить пост или добавить пометку. r — строка sent + настройки чата."""
+    """Действие, когда стрим закончился: удалить пост или дописать пометку. r — строка sent + настройки чата."""
     chat_id, mid = r["chat_id"], r["message_id"]
     try:
         if r["end_mode"] == 1:
             await bot.delete_message(chat_id=chat_id, message_id=mid)
             return
         if r["end_mode"] == 2 and r["body"]:
-            mark = (r["end_text"] or "").strip() or tr("end_default")
-            text = f"{r['body']}\n\n{mark}"
+            text = f"{r['body']}\n\n{_end_text(r)}"
             if r["is_photo"]:
                 if visible_len(text) <= 1024:
                     await bot.edit_message_caption(chat_id=chat_id, message_id=mid, caption=text)
             else:
-                await bot.edit_message_text(chat_id=chat_id, message_id=mid, text=text)
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=mid,
+                    text=text,
+                    link_preview_options=LinkPreviewOptions(is_disabled=not r.get("link_preview", 1)),
+                )
         if r["pin"]:
             await bot.unpin_chat_message(chat_id=chat_id, message_id=mid)
     except TelegramAPIError as e:

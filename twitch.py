@@ -116,9 +116,9 @@ class Twitch:
                         "id": str(st["id"]),
                         "user_login": u["login"],
                         "user_name": u.get("displayName") or u["login"],
-                        # название берём из самого стрима, а если там пусто — из настроек трансляции
-                        "title": st.get("title") or bs.get("title") or "",
-                        "game_name": (st.get("game") or {}).get("name") or (bs.get("game") or {}).get("name") or "",
+                        # берём из настроек трансляции (меняются сразу), запасной вариант — поля самого стрима
+                        "title": bs.get("title") or st.get("title") or "",
+                        "game_name": (bs.get("game") or {}).get("name") or (st.get("game") or {}).get("name") or "",
                         "started_at": st.get("createdAt"),
                         "thumbnail_url": st.get("previewImageURL")
                         or f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{u['login']}-{{width}}x{{height}}.jpg",

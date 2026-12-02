@@ -4,12 +4,18 @@ from collections import namedtuple
 from contextlib import suppress
 
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    LinkPreviewOptions,
+)
 
 import config
 import db
-from render import PRESETS, esc, snippet, style_name, visible_len
-from texts import tr, trp
+from render import EXAMPLE_LOGIN, PRESETS, esc, snippet, style_name, visible_len
+from texts import pick, tr, trp
 
 log = logging.getLogger("ui")
 
@@ -21,11 +27,13 @@ IMAGE_SCREENS = {
     "chat": "Меню чата",
     "look": "Вид поста",
     "settings": "Настройки",
-    "list": "Список каналов",
+    "changes": "Смена игры и названия",
+    "list": "Список стримеров",
     "prompt": "Подсказки (ввод текста)",
 }
 
 IMAGE_MODE_NAMES = {0: "нет", 1: "заставка стрима", 2: "своя картинка"}
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
 def btn(text: str, data: str) -> InlineKeyboardButton:
@@ -44,12 +52,18 @@ def _mark(on: bool) -> str:
     return "✅" if on else "⬜️"
 
 
+def _yes(on) -> str:
+    return "да" if on else "нет"
+
+
 # ── показ экрана
 async def _send(bot, chat_id: int, view: V, img: str | None) -> None:
     if img:
         await bot.send_photo(chat_id=chat_id, photo=img, caption=view.text, reply_markup=view.markup)
     else:
-        await bot.send_message(chat_id=chat_id, text=view.text, reply_markup=view.markup)
+        await bot.send_message(
+            chat_id=chat_id, text=view.text, reply_markup=view.markup, link_preview_options=NO_PREVIEW
+        )
 
 
 async def show(target, view: V) -> None:
@@ -69,13 +83,13 @@ async def show(target, view: V) -> None:
                 )
                 return
             if not img and not has_photo:
-                await msg.edit_text(view.text, reply_markup=view.markup)
+                await msg.edit_text(view.text, reply_markup=view.markup, link_preview_options=NO_PREVIEW)
                 return
         except TelegramBadRequest as e:
             if "not modified" in str(e).lower():
                 return
             log.warning("не удалось отредактировать экран (%s), шлю новый", e)
-        # из фото в текст (и обратно) редактировать нельзя — заменяем сообщение
+        # из фото в текст (и обратно) редактировать нельзя, поэтому заменяем сообщение
         with suppress(TelegramAPIError):
             await msg.delete()
         await _send(msg.bot, msg.chat.id, view, img)
@@ -90,19 +104,24 @@ async def home_view(uid: int) -> V:
     rows.append([btn(label("btn_connect"), "conn")])
     if uid in config.ADMIN_IDS:
         rows.append([btn(label("btn_admin"), "adm")])
-    return V(tr("home_intro" if chats else "home_empty"), kb(rows), "home")
+    greet = pick("home_greet")
+    text = (f"<b>{greet}</b>\n\n" if greet else "") + tr("home_intro" if chats else "home_empty")
+    return V(text, kb(rows), "home")
 
 
 async def chat_view(chat: dict) -> V:
     cid = chat["chat_id"]
     n = await db.count_subs(cid)
+    live = await db.live_names(cid)
+    live_line = "🔴 В эфире: " + ", ".join(f"<b>{esc(x)}</b>" for x in live) + "\n\n" if live else ""
     text = tr(
         "chat_menu",
         title=esc(chat["title"]),
+        live=live_line,
         count=n,
         style=esc(style_name(chat)),
         image=IMAGE_MODE_NAMES[chat["image_mode"]],
-        footer=snippet(chat["footer"]) or "—",
+        footer=snippet(chat["footer"]) or "нет",
     )
     rows = [
         [btn(label("btn_add"), f"add:{cid}")],
@@ -123,35 +142,46 @@ async def look_view(chat: dict) -> V:
         title=esc(chat["title"]),
         style=esc(style_name(chat)),
         headline=snippet(chat["headline"]) or "по умолчанию",
-        footer=snippet(chat["footer"]) or "—",
+        footer=snippet(chat["footer"]) or "нет",
     )
     rows = []
+    buttons = []
     for pid, name, _tpl in PRESETS:
         on = not custom and (chat["template_id"] or "classic") == pid
-        rows.append([btn(f"{_mark(on)} {name}", f"tpl:{cid}:{pid}")])
+        buttons.append(btn(f"{_mark(on)} {name}", f"tpl:{cid}:{pid}"))
+    for i in range(0, len(buttons), 2):
+        rows.append(buttons[i : i + 2])
     rows.append([btn(f"{_mark(custom)} {label('btn_template_custom')}", f"tplc:{cid}")])
     rows.append([btn(label("btn_headline"), f"hl:{cid}"), btn(label("btn_footer"), f"foot:{cid}")])
-    rows.append(
-        [btn(f"{_mark(chat['image_mode'] == m)} {label('btn_img%d' % m)}", f"imgm:{cid}:{m}") for m in (0, 1, 2)]
-    )
+    rows.append([btn(f"{_mark(chat['image_mode'] == m)} {label('btn_img%d' % m)}", f"imgm:{cid}:{m}") for m in (0, 1, 2)])
     rows.append([btn(label("btn_preview"), f"prev:{cid}")])
     rows.append([btn(label("btn_back"), f"c:{cid}")])
     return V(text, kb(rows), "look")
 
 
+def changes_label(chat: dict) -> str:
+    edit, msg = chat["change_edit"], chat["change_msg"]
+    if edit and msg:
+        return "обновлять пост и писать отдельно"
+    if edit:
+        return "обновлять пост"
+    if msg:
+        return "писать отдельным сообщением"
+    return "не следить"
+
+
 async def settings_view(chat: dict) -> V:
     cid = chat["chat_id"]
     end_name = label(f"btn_end{chat['end_mode']}")
-    text = tr("settings_menu", title=esc(chat["title"]), end=esc(end_name))
-    rows = [
-        [btn(f"{_mark(chat['watch_button'])} {label('btn_tg_watch')}", f"tg:{cid}:watch_button")],
-    ]
+    text = tr("settings_menu", title=esc(chat["title"]), end=esc(end_name), changes=esc(changes_label(chat)))
+    rows = [[btn(f"{_mark(chat['watch_button'])} {label('btn_tg_watch')}", f"tg:{cid}:watch_button")]]
     if chat["watch_button"]:
         rows.append([btn(label("btn_button_text"), f"btxt:{cid}")])
     rows += [
         [btn(f"{_mark(chat['silent'])} {label('btn_tg_silent')}", f"tg:{cid}:silent")],
         [btn(f"{_mark(chat['pin'])} {label('btn_tg_pin')}", f"tg:{cid}:pin")],
         [btn(f"{_mark(chat['link_preview'])} {label('btn_tg_link')}", f"tg:{cid}:link_preview")],
+        [btn(label("btn_changes"), f"chg:{cid}")],
         [btn(label("btn_end", mode=end_name), f"endm:{cid}")],
     ]
     if chat["end_mode"] == 2:
@@ -160,13 +190,39 @@ async def settings_view(chat: dict) -> V:
     return V(text, kb(rows), "settings")
 
 
-async def list_view(chat_id: int) -> V:
-    subs = await db.q("SELECT login, name FROM subs WHERE chat_id=? ORDER BY login", (chat_id,))
+async def changes_view(chat: dict) -> V:
+    cid = chat["chat_id"]
+    what = label(f"btn_what{chat['change_what']}")
+    text = tr(
+        "changes_menu",
+        title=esc(chat["title"]),
+        edit=_yes(chat["change_edit"]),
+        msg=_yes(chat["change_msg"]),
+        what=esc(what),
+    )
+    rows = [
+        [btn(f"{_mark(chat['change_edit'])} {label('btn_chg_edit')}", f"cgl:{cid}:change_edit")],
+        [btn(f"{_mark(chat['change_msg'])} {label('btn_chg_msg')}", f"cgl:{cid}:change_msg")],
+        [btn(label("btn_chg_what", what=what), f"cgw:{cid}")],
+        [btn(label("btn_back"), f"set:{cid}")],
+    ]
+    return V(text, kb(rows), "changes")
+
+
+async def list_view(chat: dict) -> V:
+    cid = chat["chat_id"]
+    subs = await db.q("SELECT login, name FROM subs WHERE chat_id=? ORDER BY login", (cid,))
+    live = set(await db.live_names(cid))
     rows = []
     for i in range(0, len(subs), 2):
-        rows.append([btn(f"❌ {s['name']}", f"del:{chat_id}:{s['login']}") for s in subs[i : i + 2]])
-    rows.append([btn(label("btn_back"), f"c:{chat_id}")])
-    return V(tr("list_menu" if subs else "list_empty"), kb(rows), "list")
+        rows.append([btn(f"❌ {s['name']}", f"del:{cid}:{s['login']}") for s in subs[i : i + 2]])
+    rows.append([btn(label("btn_back"), f"c:{cid}")])
+    if subs:
+        lines = [f"{'🔴' if s['name'] in live else '⚪️'} {esc(s['name'])}" for s in subs]
+        text = f"<b>Стримеры</b> · {esc(chat['title'])}\n\n" + "\n".join(lines) + "\n\n" + tr("list_menu")
+    else:
+        text = tr("list_empty")
+    return V(text, kb(rows), "list")
 
 
 def prompt_view(key: str, back: str, extra: list[list[InlineKeyboardButton]] | None = None) -> V:
@@ -176,13 +232,13 @@ def prompt_view(key: str, back: str, extra: list[list[InlineKeyboardButton]] | N
 
 
 async def sample_stream(chat_id: int) -> dict:
-    """Пример стрима для предпросмотра: берём первый привязанный канал (чтобы заставка была настоящей)."""
+    """Пример стрима для предпросмотра: первый привязанный канал (заставка будет настоящей), а если каналов нет, то nuslyaa."""
     first = await db.one("SELECT login, name FROM subs WHERE chat_id=? ORDER BY login LIMIT 1", (chat_id,))
-    login = first["login"] if first else "twitch"
+    login = first["login"] if first else EXAMPLE_LOGIN
     return {
         "id": "sample",
         "user_login": login,
-        "user_name": first["name"] if first else "Twitch",
+        "user_name": first["name"] if first else EXAMPLE_LOGIN,
         "title": "Название стрима",
         "game_name": "Just Chatting",
         "thumbnail_url": f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-{{width}}x{{height}}.jpg",

@@ -24,7 +24,7 @@ router = Router()
 
 PAGE = 8
 RESERVED = {"start", "help", "settings", "admin", "connect"}
-BASE_COMMANDS = [("start", "Главное меню"), ("help", "Как это работает"), ("settings", "Настройки")]
+BASE_COMMANDS = [("start", "Главное меню"), ("live", "Кто сейчас в эфире"), ("help", "Как это работает")]
 _tasks: set = set()
 
 

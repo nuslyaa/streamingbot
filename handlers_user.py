@@ -17,7 +17,7 @@ import db
 import ui
 from access import resolve_and_check, save_chat
 from notify import send_post
-from render import esc, parse_logins, visible_len
+from render import PRESET_TEMPLATES, esc, parse_logins, visible_len
 from texts import tr
 from twitch import fetch_thumb, tw
 from ui import btn, kb, label
@@ -40,10 +40,12 @@ class Wait(StatesGroup):
 
 CHAT_ACTIONS = {
     "c", "look", "tpl", "tplc", "hl", "hlr", "foot", "footclr", "imgm", "set", "tg", "endm",
-    "btxt", "btxtr", "etxt", "etxtr", "add", "list", "del", "prev", "rm", "rmok",
+    "btxt", "btxtr", "etxt", "etxtr", "add", "list", "del", "prev", "rm", "rmok", "chg", "cgl", "cgw",
 }
 TOGGLES = {"watch_button", "silent", "pin", "link_preview"}
-PRESET_IDS = {"classic", "headline", "short", "title_only", "bold"}
+PRESET_IDS = set(PRESET_TEMPLATES)
+THANKS = re.compile(r"(?i)\b(спасибо|спс|благодар\w*|thanks?|thx)\b")
+HELLO = re.compile(r"(?i)^\s*(привет\w*|здаров\w*|здравствуй\w*|хай|ку|hi|hello)\W*$")
 
 
 def _num(s: str) -> int:
@@ -62,6 +64,25 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
 async def cmd_help(m: Message, state: FSMContext) -> None:
     await state.clear()
     await ui.show(m, ui.V(tr("help"), kb([[btn(label("btn_back"), "home")]]), "home"))
+
+
+@router.message(Command("live"), F.chat.type == ChatType.PRIVATE)
+async def cmd_live(m: Message, state: FSMContext) -> None:
+    """Кто из стримеров твоих чатов сейчас в эфире."""
+    await state.clear()
+    rows = await db.live_streams(m.from_user.id)
+    if not rows:
+        text = tr("live_none")
+    else:
+        lines = [tr("live_head"), ""]
+        for r in rows:
+            link = f'<a href="https://twitch.tv/{r["login"]}">{esc(r["name"])}</a>'
+            lines.append(f"🔴 {link}" + (f" · {esc(r['game'])}" if r["game"] else ""))
+            if r["title"]:
+                lines.append(f"<i>{esc(r['title'])}</i>")
+            lines.append("")
+        text = "\n".join(lines).strip()
+    await ui.show(m, ui.V(text, kb([[btn(label("btn_back"), "home")]]), None))
 
 
 @router.message(Command("connect"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
@@ -183,14 +204,27 @@ async def route(cb: CallbackQuery, state: FSMContext, bot: Bot) -> str | None:
         await back_to(ui.settings_view)
         return "Пометка сброшена"
 
+    # ── смена игры и названия во время стрима
+    if action == "chg":
+        await state.clear()
+        return await ui.show(cb, await ui.changes_view(chat))
+    if action == "cgl":
+        if b not in ("change_edit", "change_msg"):
+            return "Ошибка"
+        await db.set_chat(cid, **{b: 0 if chat[b] else 1})
+        return await back_to(ui.changes_view)
+    if action == "cgw":
+        await db.set_chat(cid, change_what=(chat["change_what"] + 1) % 3)
+        return await back_to(ui.changes_view)
+
     # ── каналы Twitch
     if action == "add":
         return await ask(Wait.add, "add_prompt", f"c:{cid}")
     if action == "list":
-        return await ui.show(cb, await ui.list_view(cid))
+        return await ui.show(cb, await ui.list_view(chat))
     if action == "del":
         await db.x("DELETE FROM subs WHERE chat_id=? AND login=?", (cid, b))
-        return await ui.show(cb, await ui.list_view(cid))
+        return await ui.show(cb, await ui.list_view(chat))
 
     # ── предпросмотр
     if action == "prev":
@@ -200,7 +234,7 @@ async def route(cb: CallbackQuery, state: FSMContext, bot: Bot) -> str | None:
     # ── отключение чата
     if action == "rm":
         rows = [[btn(label("btn_remove_yes"), f"rmok:{cid}"), btn(label("btn_cancel"), f"c:{cid}")]]
-        return await ui.show(cb, ui.V(tr("remove_confirm"), kb(rows), "prompt"))
+        return await ui.show(cb, ui.V(tr("remove_confirm", title=esc(chat["title"])), kb(rows), "prompt"))
     if action == "rmok":
         await db.purge_chat(cid)
         await ui.show(cb, await ui.home_view(uid))
@@ -272,7 +306,7 @@ async def on_add(m: Message, state: FSMContext) -> None:
         try:
             user = await tw.user(login)
         except (httpx.HTTPError, RuntimeError):
-            bad.append(f"{login} (ошибка Twitch)")
+            bad.append(f"{login} (Twitch не ответил)")
             continue
         if not user:
             bad.append(f"{login} (не найден)")
@@ -286,11 +320,11 @@ async def on_add(m: Message, state: FSMContext) -> None:
     await state.clear()
     lines = []
     if added:
-        lines.append("✅ Добавлено: " + esc(", ".join(added)))
+        lines.append("✅ Добавил: " + esc(", ".join(added)))
     if dup:
-        lines.append("ℹ️ Уже были: " + esc(", ".join(dup)))
+        lines.append("ℹ️ Уже в списке: " + esc(", ".join(dup)))
     if bad:
-        lines.append("⚠️ Не добавлено: " + esc(", ".join(bad)))
+        lines.append("⚠️ Не вышло: " + esc(", ".join(bad)))
     rows = [[btn(label("btn_more"), f"add:{cid}"), btn(label("btn_back"), f"c:{cid}")]]
     await ui.show(m, ui.V("\n".join(lines), kb(rows), None))
 
@@ -404,4 +438,10 @@ async def fallback(m: Message, state: FSMContext) -> None:
                 await m.answer(cmd["text"] or "…")
             return
     await state.clear()
+    if THANKS.search(text):
+        await m.answer(tr("thanks"))
+        return
+    if HELLO.match(text):
+        await m.answer(tr("hello"))
+        return
     await ui.show(m, await ui.home_view(m.from_user.id))

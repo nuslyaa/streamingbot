@@ -6,10 +6,12 @@
 """
 import asyncio
 import logging
+from contextlib import suppress
 
 from aiogram import BaseMiddleware, Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 
 import config
 import db
@@ -20,6 +22,21 @@ from twitch import tw
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bot")
+
+
+DESCRIPTION = (
+    "Слежу за Twitch и пишу в твои Telegram-каналы, как только стример выходит в эфир 🔴\n\n"
+    "Свои шаблоны постов, заставка стрима, смена игры и названия прямо в эфире. "
+    "Подключи канал, добавь стримеров, остальное я сделаю сам."
+)
+SHORT_DESCRIPTION = "Оповещения о стримах Twitch в твой Telegram-канал 🟣"
+
+
+async def set_profile(bot: Bot) -> None:
+    with suppress(TelegramAPIError):
+        await bot.set_my_description(description=DESCRIPTION)
+    with suppress(TelegramAPIError):
+        await bot.set_my_short_description(short_description=SHORT_DESCRIPTION)
 
 
 class Track(BaseMiddleware):
@@ -50,6 +67,7 @@ async def main() -> None:
     dp.include_router(handlers_user.custom_router)  # последним: свои команды и «всё остальное»
 
     await handlers_admin.refresh_commands(bot)
+    await set_profile(bot)
     poller = asyncio.create_task(poll_loop(bot))
     try:
         await dp.start_polling(bot)

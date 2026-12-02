@@ -28,7 +28,10 @@ CREATE TABLE IF NOT EXISTS chats(
     end_mode        INTEGER NOT NULL DEFAULT 0,
     end_text        TEXT    NOT NULL DEFAULT '',
     pin             INTEGER NOT NULL DEFAULT 0,
-    link_preview    INTEGER NOT NULL DEFAULT 1
+    link_preview    INTEGER NOT NULL DEFAULT 1,
+    change_edit     INTEGER NOT NULL DEFAULT 0,
+    change_msg      INTEGER NOT NULL DEFAULT 0,
+    change_what     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS subs(
     chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
@@ -45,6 +48,9 @@ CREATE TABLE IF NOT EXISTS sent(
     created    INTEGER NOT NULL,
     body       TEXT    NOT NULL DEFAULT '',
     is_photo   INTEGER NOT NULL DEFAULT 0,
+    title      TEXT    NOT NULL DEFAULT '',
+    game       TEXT    NOT NULL DEFAULT '',
+    started    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id, login, stream_id)
 );
 CREATE TABLE IF NOT EXISTS texts(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -75,16 +81,23 @@ NEW_COLUMNS = {
         "end_text": "TEXT NOT NULL DEFAULT ''",
         "pin": "INTEGER NOT NULL DEFAULT 0",
         "link_preview": "INTEGER NOT NULL DEFAULT 1",
+        "change_edit": "INTEGER NOT NULL DEFAULT 0",
+        "change_msg": "INTEGER NOT NULL DEFAULT 0",
+        "change_what": "INTEGER NOT NULL DEFAULT 0",
     },
     "sent": {
         "body": "TEXT NOT NULL DEFAULT ''",
         "is_photo": "INTEGER NOT NULL DEFAULT 0",
+        "title": "TEXT NOT NULL DEFAULT ''",
+        "game": "TEXT NOT NULL DEFAULT ''",
+        "started": "INTEGER NOT NULL DEFAULT 0",
     },
 }
 
 CHAT_FIELDS = {
     "title", "footer", "watch_button", "silent", "template_id", "custom_template", "headline",
     "image_mode", "custom_photo", "button_text", "end_mode", "end_text", "pin", "link_preview",
+    "change_edit", "change_msg", "change_what",
 }
 
 
@@ -234,3 +247,27 @@ async def stats() -> dict:
         "logins": (await q("SELECT COUNT(DISTINCT login) AS n FROM subs"))[0]["n"],
         "live": (await q("SELECT COUNT(DISTINCT login || stream_id) AS n FROM sent WHERE ended = 0"))[0]["n"],
     }
+
+
+# ── кто сейчас в эфире (по журналу отправленных постов)
+async def live_names(chat_id: int) -> list[str]:
+    rows = await q(
+        """SELECT DISTINCT s.login AS login, COALESCE(b.name, s.login) AS name
+           FROM sent s LEFT JOIN subs b ON b.chat_id = s.chat_id AND b.login = s.login
+           WHERE s.chat_id = ? AND s.ended = 0 ORDER BY name""",
+        (chat_id,),
+    )
+    return [r["name"] for r in rows]
+
+
+async def live_streams(owner_id: int) -> list[dict]:
+    return await q(
+        """SELECT s.login AS login, s.stream_id AS stream_id,
+                  MAX(s.title) AS title, MAX(s.game) AS game, MAX(s.started) AS started,
+                  COALESCE(MAX(b.name), s.login) AS name
+           FROM sent s JOIN chats c ON c.chat_id = s.chat_id
+           LEFT JOIN subs b ON b.chat_id = s.chat_id AND b.login = s.login
+           WHERE c.owner_id = ? AND s.ended = 0
+           GROUP BY s.login, s.stream_id ORDER BY name""",
+        (owner_id,),
+    )
