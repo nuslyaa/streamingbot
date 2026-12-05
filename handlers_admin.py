@@ -1,7 +1,9 @@
 """Админ-панель: тексты бота, картинки экранов, свои команды, статистика, рассылка."""
 import asyncio
 import logging
+import os
 import re
+import time
 from contextlib import suppress
 
 from aiogram import Bot, F, Router
@@ -14,9 +16,12 @@ from aiogram.types import BotCommand, CallbackQuery, Message
 
 import config
 import db
+import httpx
+import poller
 import ui
-from render import esc, snippet
+from render import esc, parse_logins, snippet
 from texts import REG, raw
+from twitch import tw
 from ui import IMAGE_SCREENS, V, btn, kb
 
 log = logging.getLogger("admin")
@@ -55,7 +60,7 @@ def home_view() -> V:
         [btn("📝 Тексты и кнопки", "adm_t:0")],
         [btn("🖼 Картинки экранов", "adm_i")],
         [btn("⌨️ Свои команды", "adm_c")],
-        [btn("📊 Статистика", "adm_s")],
+        [btn("📊 Статистика и состояние", "adm_s")],
         [btn("📣 Рассылка", "adm_b")],
         [btn("⬅️ В меню", "home")],
     ]
@@ -141,16 +146,78 @@ def command_view(cmd: dict) -> V:
     return V(text, kb(rows), None)
 
 
+def _ago(ts: float) -> str:
+    if not ts:
+        return "ещё не было"
+    sec = int(time.time() - ts)
+    return f"{sec} сек назад" if sec < 120 else f"{sec // 60} мин назад"
+
+
 async def stats_view() -> V:
     s = await db.stats()
-    text = (
-        "📊 <b>Статистика</b>\n\n"
-        f"Пользователей: {s['users']} (за сутки: {s['users_day']})\n"
-        f"Подключённых чатов: {s['chats']}\n"
-        f"Подписок на Twitch-каналы: {s['subs']} (уникальных каналов: {s['logins']})\n"
-        f"Идёт стримов, о которых уже написали: {s['live']}"
-    )
-    return V(text, kb([[btn("⬅️ Назад", "adm")]]), None)
+    h = poller.HEALTH
+    twitch_mode = "официальный API" if config.USE_OFFICIAL_API else f"GraphQL без ключей (запрос №{tw.level})"
+    size = os.path.getsize(config.DB_PATH) // 1024 if os.path.exists(config.DB_PATH) else 0
+    uptime = int(time.time() - h["started"]) // 60
+    lines = [
+        "📊 <b>Статистика</b>",
+        f"Пользователей: {s['users']} (за сутки: {s['users_day']})",
+        f"Подключённых чатов: {s['chats']} (на паузе: {s['paused']})",
+        f"Подписок на Twitch-каналы: {s['subs']} (уникальных каналов: {s['logins']})",
+        f"Идёт стримов, о которых уже написали: {s['live']}",
+        "",
+        "🩺 <b>Состояние</b>",
+        f"Twitch: {twitch_mode}",
+        f"Последний успешный опрос: {_ago(h['last_ok'])}",
+        f"Опросов: {h['polls']}, сбоев подряд: {h['fails']}",
+        f"Сейчас в эфире (по Twitch): {h['live']}",
+        f"База: {size} КБ, бот работает {uptime} мин",
+    ]
+    if h["last_error"]:
+        lines.append(f"Последняя ошибка: <code>{esc(h['last_error'])}</code>")
+    return V("\n".join(lines), kb([[btn("⬅️ Назад", "adm")]]), None)
+
+
+# ── диагностика
+@router.message(Command("status"), F.chat.type == ChatType.PRIVATE)
+async def cmd_status(m: Message) -> None:
+    if is_admin(m.from_user.id):
+        await ui.show(m, await stats_view())
+
+
+@router.message(Command("check"), F.chat.type == ChatType.PRIVATE)
+async def cmd_check(m: Message) -> None:
+    """/check ник — что бот видит у этого стримера на Twitch (удобно, когда что-то не так с названием или игрой)."""
+    if not is_admin(m.from_user.id):
+        return
+    logins = parse_logins((m.text or "").partition(" ")[2])
+    if not logins:
+        await m.answer("Напиши ник: <code>/check nuslyaa</code>")
+        return
+    login = logins[0]
+    try:
+        user = await tw.user(login)
+        live = await tw.streams([login]) if user else []
+    except (httpx.HTTPError, RuntimeError) as e:
+        await m.answer(f"Twitch не ответил: <code>{esc(str(e))}</code>")
+        return
+    if not user:
+        await m.answer(f"Канала <b>{esc(login)}</b> на Twitch нет.")
+        return
+    lines = [f"<b>{esc(user['display_name'])}</b> (<code>{esc(login)}</code>)"]
+    if not live:
+        lines.append("Сейчас не в эфире.")
+    else:
+        s = live[0]
+        lines += [
+            "🔴 В эфире",
+            f"Название: {esc(s['title']) if s['title'] else '⚠️ пусто'}",
+            f"Игра: {esc(s['game_name']) if s['game_name'] else '⚠️ пусто'}",
+            f"Началось: <code>{esc(str(s['started_at']))}</code>",
+            f"Заставка: <code>{esc(s['thumbnail_url'])}</code>",
+        ]
+    lines.append(f"Режим Twitch: {'API' if config.USE_OFFICIAL_API else 'GraphQL №%d' % tw.level}")
+    await m.answer("\n".join(lines), link_preview_options=ui.NO_PREVIEW)
 
 
 # ── команда /admin

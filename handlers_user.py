@@ -10,13 +10,13 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
 import config
 import db
 import ui
 from access import resolve_and_check, save_chat
-from notify import send_post
+from notify import notify_owner, placeholder_png, send_post
 from render import PRESET_TEMPLATES, esc, parse_logins, visible_len
 from texts import tr
 from twitch import fetch_thumb, tw
@@ -40,7 +40,7 @@ class Wait(StatesGroup):
 
 CHAT_ACTIONS = {
     "c", "look", "tpl", "tplc", "hl", "hlr", "foot", "footclr", "imgm", "set", "tg", "endm",
-    "btxt", "btxtr", "etxt", "etxtr", "add", "list", "del", "prev", "rm", "rmok", "chg", "cgl", "cgw",
+    "btxt", "btxtr", "etxt", "etxtr", "add", "list", "del", "prev", "rm", "rmok", "chg", "cgl", "cgw", "pz", "imgc",
 }
 TOGGLES = {"watch_button", "silent", "pin", "link_preview"}
 PRESET_IDS = set(PRESET_TEMPLATES)
@@ -171,6 +171,17 @@ async def route(cb: CallbackQuery, state: FSMContext, bot: Bot) -> str | None:
         await db.set_chat(cid, footer="")
         await back_to(ui.look_view)
         return "Подвал убран"
+    if action == "pz":
+        paused = 0 if chat["paused"] else 1
+        await db.set_chat(cid, paused=paused, fail_count=0)
+        await back_to(ui.chat_view)
+        return "Оповещения на паузе" if paused else "Оповещения снова включены"
+    if action == "imgc":
+        mode = (chat["image_mode"] + 1) % 3
+        if mode == 2 and not chat["custom_photo"]:
+            return await ask(Wait.photo, "photo_prompt", f"look:{cid}")
+        await db.set_chat(cid, image_mode=mode)
+        return await back_to(ui.look_view)
     if action == "imgm":
         mode = _num(b)
         if mode not in (0, 1, 2):
@@ -245,8 +256,23 @@ async def route(cb: CallbackQuery, state: FSMContext, bot: Bot) -> str | None:
 async def send_sample(bot: Bot, chat: dict, uid: int) -> None:
     """Пример поста по настройкам чата — приходит пользователю в личку, а не в канал."""
     s = await ui.sample_stream(chat["chat_id"])
-    thumb = await fetch_thumb(s, retries=1) if chat["image_mode"] == 1 else None
+    thumb = None
+    if chat["image_mode"] == 1:
+        thumb = await fetch_thumb(s, retries=1) or placeholder_png()  # стрима нет — покажем заглушку
     await send_post(bot, chat, s, thumb, target=uid)
+
+
+@router.my_chat_member()
+async def on_my_chat_member(upd: ChatMemberUpdated, bot: Bot) -> None:
+    """Бота удалили из канала/группы или пользователь заблокировал бота: ставим чат на паузу и сообщаем владельцу."""
+    if upd.new_chat_member.status not in ("left", "kicked"):
+        return
+    chat = await db.one("SELECT * FROM chats WHERE chat_id = ?", (upd.chat.id,))
+    if not chat or chat["paused"]:
+        return
+    await db.set_chat(chat["chat_id"], paused=1)
+    if chat["owner_id"] != chat["chat_id"]:
+        await notify_owner(bot, chat)
 
 
 # ── ввод текста (шаги диалога)

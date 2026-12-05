@@ -122,12 +122,14 @@ async def chat_view(chat: dict) -> V:
         style=esc(style_name(chat)),
         image=IMAGE_MODE_NAMES[chat["image_mode"]],
         footer=snippet(chat["footer"]) or "нет",
+        paused=tr("paused_note") if chat["paused"] else "",
     )
     rows = [
         [btn(label("btn_add"), f"add:{cid}")],
         [btn(label("btn_list", count=n), f"list:{cid}")],
         [btn(label("btn_look"), f"look:{cid}"), btn(label("btn_settings"), f"set:{cid}")],
         [btn(label("btn_preview"), f"prev:{cid}")],
+        [btn(label("btn_resume" if chat["paused"] else "btn_pause"), f"pz:{cid}")],
         [btn(label("btn_remove"), f"rm:{cid}")],
         [btn(label("btn_back"), "home")],
     ]
@@ -153,7 +155,7 @@ async def look_view(chat: dict) -> V:
         rows.append(buttons[i : i + 2])
     rows.append([btn(f"{_mark(custom)} {label('btn_template_custom')}", f"tplc:{cid}")])
     rows.append([btn(label("btn_headline"), f"hl:{cid}"), btn(label("btn_footer"), f"foot:{cid}")])
-    rows.append([btn(f"{_mark(chat['image_mode'] == m)} {label('btn_img%d' % m)}", f"imgm:{cid}:{m}") for m in (0, 1, 2)])
+    rows.append([btn(label("btn_img", mode=IMAGE_MODE_NAMES[chat["image_mode"]]), f"imgc:{cid}")])
     rows.append([btn(label("btn_preview"), f"prev:{cid}")])
     rows.append([btn(label("btn_back"), f"c:{cid}")])
     return V(text, kb(rows), "look")

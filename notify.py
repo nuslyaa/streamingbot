@@ -1,7 +1,10 @@
 """Отправка, обновление, закрепление и завершение постов о стримах."""
 import logging
 import re
+import struct
 import time
+import zlib
+from contextlib import suppress
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -17,6 +20,47 @@ from render import build_post, esc, format_duration, visible_len
 from texts import tr, trp
 
 log = logging.getLogger("notify")
+
+
+_PLACEHOLDER: bytes | None = None
+
+
+def placeholder_png(w: int = 640, h: int = 360) -> bytes:
+    """Заставка-заглушка для предпросмотра, когда настоящей (стрима нет) не нашлось: фиолетовый градиент и «плей»."""
+    global _PLACEHOLDER
+    if _PLACEHOLDER:
+        return _PLACEHOLDER
+    raw = bytearray()
+    cx, cy, half = w // 2 - 20, h // 2, h // 6
+    for y in range(h):
+        t = y / (h - 1)
+        px = bytes((int(145 + (58 - 145) * t), int(70 + (28 - 70) * t), int(255 + (122 - 255) * t)))
+        reach = half - abs(y - cy)  # ширина треугольника на этой строке
+        raw += b"\x00"
+        if reach > 0:
+            left = cx - half // 2
+            right = left + int(2 * reach * 1.0)
+            raw += px * left + b"\xff\xff\xff" * (right - left) + px * (w - right)
+        else:
+            raw += px * w
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    _PLACEHOLDER = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+        + chunk(b"IEND", b"")
+    )
+    return _PLACEHOLDER
+
+
+async def notify_owner(bot: Bot, chat: dict, key: str = "chat_lost") -> None:
+    """Пишем владельцу чата в личку (если он не заблокировал бота)."""
+    with suppress(TelegramAPIError):
+        await bot.send_message(chat_id=chat["owner_id"], text=tr(key, title=esc(chat["title"])))
 
 
 def _is_parse_error(e: Exception) -> bool:

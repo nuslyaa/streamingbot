@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS chats(
     link_preview    INTEGER NOT NULL DEFAULT 1,
     change_edit     INTEGER NOT NULL DEFAULT 0,
     change_msg      INTEGER NOT NULL DEFAULT 0,
-    change_what     INTEGER NOT NULL DEFAULT 0
+    change_what     INTEGER NOT NULL DEFAULT 0,
+    paused          INTEGER NOT NULL DEFAULT 0,
+    fail_count      INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS subs(
     chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
@@ -84,6 +86,8 @@ NEW_COLUMNS = {
         "change_edit": "INTEGER NOT NULL DEFAULT 0",
         "change_msg": "INTEGER NOT NULL DEFAULT 0",
         "change_what": "INTEGER NOT NULL DEFAULT 0",
+        "paused": "INTEGER NOT NULL DEFAULT 0",
+        "fail_count": "INTEGER NOT NULL DEFAULT 0",
     },
     "sent": {
         "body": "TEXT NOT NULL DEFAULT ''",
@@ -97,7 +101,7 @@ NEW_COLUMNS = {
 CHAT_FIELDS = {
     "title", "footer", "watch_button", "silent", "template_id", "custom_template", "headline",
     "image_mode", "custom_photo", "button_text", "end_mode", "end_text", "pin", "link_preview",
-    "change_edit", "change_msg", "change_what",
+    "change_edit", "change_msg", "change_what", "paused", "fail_count",
 }
 
 
@@ -243,6 +247,7 @@ async def stats() -> dict:
         "users": (await q("SELECT COUNT(*) AS n FROM users"))[0]["n"],
         "users_day": (await q("SELECT COUNT(*) AS n FROM users WHERE last_seen > ?", (day,)))[0]["n"],
         "chats": (await q("SELECT COUNT(*) AS n FROM chats"))[0]["n"],
+        "paused": (await q("SELECT COUNT(*) AS n FROM chats WHERE paused = 1"))[0]["n"],
         "subs": (await q("SELECT COUNT(*) AS n FROM subs"))[0]["n"],
         "logins": (await q("SELECT COUNT(DISTINCT login) AS n FROM subs"))[0]["n"],
         "live": (await q("SELECT COUNT(DISTINCT login || stream_id) AS n FROM sent WHERE ended = 0"))[0]["n"],
